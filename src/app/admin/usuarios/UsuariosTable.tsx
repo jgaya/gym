@@ -20,11 +20,18 @@ import {
   PowerIcon,
   WhatsAppIcon,
   DumbbellIcon,
+  PrinterIcon,
   getWhatsAppUrl,
 } from "@/components/ui/ActionsMenu";
 import { Role } from "@lib/generated/prisma/enums";
-import { UsuarioItem, eliminarUsuario, toggleEstadoUsuario } from "./actions";
+import {
+  UsuarioItem,
+  eliminarUsuario,
+  toggleEstadoUsuario,
+  getUsuarioRutinaParaImprimir,
+} from "./actions";
 import { AsignarRutinaModal } from "./AsignarRutinaModal";
+import { escapeHtml, imprimirRutinaPDF } from "./printRutinaPdf";
 
 interface UsuariosTableProps {
   usuarios: UsuarioItem[];
@@ -43,6 +50,42 @@ export function UsuariosTable({
   const [userForRutina, setUserForRutina] = useState<UsuarioItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
+  const [printingUserId, setPrintingUserId] = useState<number | null>(null);
+
+  const handlePrintRutina = async (user: UsuarioItem) => {
+    // Abrir la ventana síncronamente al hacer clic para evitar bloqueadores de popups
+    const printWindow = window.open("", "_blank", "width=1200,height=840");
+    if (!printWindow) {
+      alert(
+        "Por favor habilitá las ventanas emergentes en tu navegador para generar el PDF de la rutina."
+      );
+      return;
+    }
+
+    printWindow.document.open();
+    printWindow.document.write(
+      `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Generando Rutina...</title></head><body style="font-family:sans-serif;padding:24px;color:#18181b;">Generando ficha de rutina para ${escapeHtml(
+        user.nombre
+      )} ${escapeHtml(user.apellido)}...</body></html>`
+    );
+    printWindow.document.close();
+
+    setPrintingUserId(user.id);
+    try {
+      const res = await getUsuarioRutinaParaImprimir(user.id);
+      if (res.success && res.data) {
+        imprimirRutinaPDF(res.data, printWindow);
+      } else {
+        printWindow.close();
+        alert(res.error || "No se pudo generar la rutina para imprimir.");
+      }
+    } catch {
+      printWindow.close();
+      alert("Ocurrió un error inesperado al generar la rutina.");
+    } finally {
+      setPrintingUserId(null);
+    }
+  };
 
   const handleToggleEstado = async (id: number) => {
     setActionLoadingId(id);
@@ -222,6 +265,15 @@ export function UsuariosTable({
                           label: "Gestionar / Asignar Rutina",
                           icon: <DumbbellIcon />,
                           onClick: () => setUserForRutina(user),
+                        },
+                        {
+                          label:
+                            printingUserId === user.id
+                              ? "Generando PDF..."
+                              : "Imprimir Rutina (PDF)",
+                          icon: <PrinterIcon />,
+                          onClick: () => handlePrintRutina(user),
+                          disabled: printingUserId === user.id,
                         },
                         {
                           label: "Editar Datos",

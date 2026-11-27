@@ -60,6 +60,71 @@ export interface GetUsuariosResult {
   pageSize: number;
 }
 
+function buildUsuariosWhere({
+  search = "",
+  role = "ALL",
+  status = "ALL",
+  sucursalId = "ALL",
+  isSuperAdmin,
+  isEntrenador,
+}: {
+  search?: string;
+  role?: string;
+  status?: string;
+  sucursalId?: string;
+  isSuperAdmin: boolean;
+  isEntrenador: boolean;
+}): Prisma.UsuarioWhereInput {
+  const trimmedSearch = search.trim();
+  const where: Prisma.UsuarioWhereInput = {
+    deletedAt: null, // Excluir soft-deleted
+  };
+
+  // Si es ENTRENADOR, solo ve Miembros (USER) y Entrenadores (ENTRENADOR)
+  // Si es ADMIN, oculta SUPERADMIN
+  if (isEntrenador) {
+    where.role = { in: [Role.USER, Role.ENTRENADOR] };
+  } else if (!isSuperAdmin) {
+    where.role = { not: Role.SUPERADMIN };
+  }
+
+  if (trimmedSearch) {
+    where.OR = [
+      { nombre: { contains: trimmedSearch } },
+      { apellido: { contains: trimmedSearch } },
+      { email: { contains: trimmedSearch } },
+      { dni: { contains: trimmedSearch } },
+      { telefono: { contains: trimmedSearch } },
+    ];
+  }
+
+  if (
+    role !== "ALL" &&
+    (role === "USER" ||
+      role === "ENTRENADOR" ||
+      (role === "ADMIN" && !isEntrenador) ||
+      (role === "SUPERADMIN" && isSuperAdmin))
+  ) {
+    where.role = role as Role;
+  }
+
+  if (status === "active") {
+    where.isActive = true;
+  } else if (status === "inactive") {
+    where.isActive = false;
+  }
+
+  if (sucursalId !== "ALL") {
+    if (sucursalId === "NONE") {
+      where.sucursalId = null;
+    } else {
+      where.sucursalId = Number(sucursalId);
+    }
+  }
+
+  return where;
+}
+
 export async function getUsuarios({
   page = 1,
   pageSize = 10,
@@ -77,54 +142,14 @@ export async function getUsuarios({
     const take = Math.max(1, Math.min(100, pageSize));
     const skip = (currentPage - 1) * take;
 
-    const trimmedSearch = search.trim();
-
-    // Filtros de búsqueda
-    const where: Prisma.UsuarioWhereInput = {
-      deletedAt: null, // Excluir soft-deleted
-    };
-
-    // Si es ENTRENADOR, solo ve Miembros (USER) y Entrenadores (ENTRENADOR)
-    // Si es ADMIN, oculta SUPERADMIN
-    if (isEntrenador) {
-      where.role = { in: [Role.USER, Role.ENTRENADOR] };
-    } else if (!isSuperAdmin) {
-      where.role = { not: Role.SUPERADMIN };
-    }
-
-    if (trimmedSearch) {
-      where.OR = [
-        { nombre: { contains: trimmedSearch } },
-        { apellido: { contains: trimmedSearch } },
-        { email: { contains: trimmedSearch } },
-        { dni: { contains: trimmedSearch } },
-        { telefono: { contains: trimmedSearch } },
-      ];
-    }
-
-    if (
-      role !== "ALL" &&
-      (role === "USER" ||
-        role === "ENTRENADOR" ||
-        (role === "ADMIN" && !isEntrenador) ||
-        (role === "SUPERADMIN" && isSuperAdmin))
-    ) {
-      where.role = role as Role;
-    }
-
-    if (status === "active") {
-      where.isActive = true;
-    } else if (status === "inactive") {
-      where.isActive = false;
-    }
-
-    if (sucursalId !== "ALL") {
-      if (sucursalId === "NONE") {
-        where.sucursalId = null;
-      } else {
-        where.sucursalId = Number(sucursalId);
-      }
-    }
+    const where = buildUsuariosWhere({
+      search,
+      role,
+      status,
+      sucursalId,
+      isSuperAdmin,
+      isEntrenador,
+    });
 
     const [totalItems, usuarios] = await Promise.all([
       prisma.usuario.count({ where }),
@@ -830,6 +855,366 @@ export async function desasignarRutinaUsuario(usuarioId: number) {
     console.error("Error al desasignar rutinas de usuario:", error);
     const message = error instanceof Error ? error.message : "Error al desasignar las rutinas";
     return { success: false, error: message };
+  }
+}
+
+export interface UsuarioExportItem {
+  id: number;
+  dni: string;
+  nombre: string;
+  apellido: string;
+  email: string;
+  telefono: string;
+  direccion: string | null;
+  birthDate: string | null; // YYYY-MM-DD (UTC)
+  role: Role;
+  isActive: boolean;
+  createdAt: string; // ISO string
+  sucursalBarrio: string | null;
+  sucursalDireccion: string | null;
+  planNombre: string | null;
+  planDiasPorSemana: number | null;
+  planPrecio: number | null;
+  rutinasDias: {
+    diaNumero: number;
+    nombreDia: string | null;
+    rutinaNombre: string;
+  }[];
+  objetivos: string | null;
+  objetivoOtro: string | null;
+  autorizadoPorMedico: boolean;
+  tieneLesion: boolean;
+  detalleLesion: string | null;
+  tomaMedicacion: boolean;
+  detalleMedicacion: string | null;
+  tieneRestricciones: boolean;
+  detalleRestricciones: string | null;
+  observacionesSalud: string | null;
+  emergenciaContacto: string | null;
+  emergenciaParentesco: string | null;
+  emergenciaTelefono: string | null;
+}
+
+/**
+ * Obtiene todos los usuarios visibles para el rol actual listos para exportar a Excel.
+ */
+export async function getUsuariosParaExportar(
+  filters?: Omit<GetUsuariosParams, "page" | "pageSize">
+): Promise<{ success: boolean; usuarios?: UsuarioExportItem[]; error?: string }> {
+  try {
+    const sessionUser = await getCurrentUser();
+    if (
+      !sessionUser ||
+      (sessionUser.role !== Role.ADMIN &&
+        sessionUser.role !== Role.SUPERADMIN &&
+        sessionUser.role !== Role.ENTRENADOR)
+    ) {
+      return { success: false, error: "No autorizado para exportar usuarios." };
+    }
+
+    const isSuperAdmin = sessionUser.role === Role.SUPERADMIN;
+    const isEntrenador = sessionUser.role === Role.ENTRENADOR;
+
+    const where = buildUsuariosWhere({
+      search: filters?.search,
+      role: filters?.role,
+      status: filters?.status,
+      sucursalId: filters?.sucursalId,
+      isSuperAdmin,
+      isEntrenador,
+    });
+
+    const usuariosRaw = await prisma.usuario.findMany({
+      where,
+      orderBy: [{ apellido: "asc" }, { nombre: "asc" }],
+      include: {
+        sucursal: {
+          select: {
+            barrio: true,
+            direccion: true,
+          },
+        },
+        plan: {
+          select: {
+            nombre: true,
+            diasPorSemana: true,
+            precio: true,
+          },
+        },
+        rutinasDias: {
+          select: {
+            diaNumero: true,
+            nombreDia: true,
+            rutina: {
+              select: {
+                nombre: true,
+              },
+            },
+          },
+          orderBy: { diaNumero: "asc" },
+        },
+      },
+    });
+
+    const usuarios: UsuarioExportItem[] = usuariosRaw.map((u) => ({
+      id: u.id,
+      dni: u.dni,
+      nombre: u.nombre,
+      apellido: u.apellido,
+      email: u.email,
+      telefono: u.telefono,
+      direccion: u.direccion,
+      birthDate: u.birthDate ? u.birthDate.toISOString().split("T")[0] : null,
+      role: u.role,
+      isActive: u.isActive,
+      createdAt: u.createdAt.toISOString(),
+      sucursalBarrio: u.sucursal?.barrio ?? null,
+      sucursalDireccion: u.sucursal?.direccion ?? null,
+      planNombre: u.plan?.nombre ?? null,
+      planDiasPorSemana: u.plan?.diasPorSemana ?? null,
+      planPrecio: isEntrenador
+        ? null
+        : u.plan?.precio != null
+          ? Number(u.plan.precio)
+          : null,
+      rutinasDias: u.rutinasDias.map((rd) => ({
+        diaNumero: rd.diaNumero,
+        nombreDia: rd.nombreDia,
+        rutinaNombre: rd.rutina.nombre,
+      })),
+      objetivos: u.objetivos,
+      objetivoOtro: u.objetivoOtro,
+      autorizadoPorMedico: u.autorizadoPorMedico,
+      tieneLesion: u.tieneLesion,
+      detalleLesion: u.detalleLesion,
+      tomaMedicacion: u.tomaMedicacion,
+      detalleMedicacion: u.detalleMedicacion,
+      tieneRestricciones: u.tieneRestricciones,
+      detalleRestricciones: u.detalleRestricciones,
+      observacionesSalud: u.observacionesSalud,
+      emergenciaContacto: u.emergenciaContacto,
+      emergenciaParentesco: u.emergenciaParentesco,
+      emergenciaTelefono: u.emergenciaTelefono,
+    }));
+
+    return { success: true, usuarios };
+  } catch (error) {
+    console.error("Error al obtener usuarios para exportar:", error);
+    return {
+      success: false,
+      error: "Ocurrió un error al preparar los datos de usuarios.",
+    };
+  }
+}
+
+export interface RutinaImprimibleEjercicio {
+  ejercicioId: number;
+  nombre: string;
+  grupoMuscular: string | null;
+  grupoNumero: number | null;
+  orden: number;
+  series: number;
+  repeticiones: string;
+  kilajeKg: number | null;
+  descansoSegundos: number | null;
+  notas: string | null;
+}
+
+export interface RutinaImprimibleDia {
+  diaNumero: number;
+  nombreDia: string;
+  rutinaNombre: string;
+  ejercicios: RutinaImprimibleEjercicio[];
+}
+
+export interface RutinaImprimibleData {
+  usuario: {
+    id: number;
+    nombre: string;
+    apellido: string;
+    dni: string;
+    birthDate: string | null; // YYYY-MM-DD
+    objetivos: string | null;
+    objetivoOtro: string | null;
+  };
+  planNombre: string | null;
+  planDiasPorSemana: number | null;
+  entrenadorNombre: string;
+  instagramHandle: string;
+  dias: RutinaImprimibleDia[];
+}
+
+function extractInstagramHandle(url: string | null | undefined): string {
+  if (!url) return "@merakientrenamiento";
+  const trimmed = url.trim();
+  if (!trimmed) return "@merakientrenamiento";
+  if (trimmed.startsWith("@")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const segment = parsed.pathname.split("/").filter(Boolean)[0];
+    if (segment) return `@${segment.replace(/^@/, "")}`;
+  } catch {
+    // Fallback si la URL no tiene protocolo
+    const match = trimmed.match(/instagram\.com\/([^/?#]+)/i);
+    if (match?.[1]) return `@${match[1]}`;
+  }
+  return "@merakientrenamiento";
+}
+
+/**
+ * Obtiene la rutina completa asignada a un usuario (con pesos y notas personalizadas)
+ * lista para generar la ficha imprimible en PDF apaisado.
+ */
+export async function getUsuarioRutinaParaImprimir(
+  usuarioId: number
+): Promise<{ success: boolean; data?: RutinaImprimibleData; error?: string }> {
+  try {
+    const sessionUser = await getCurrentUser();
+    if (
+      !sessionUser ||
+      (sessionUser.role !== Role.ADMIN &&
+        sessionUser.role !== Role.SUPERADMIN &&
+        sessionUser.role !== Role.ENTRENADOR)
+    ) {
+      return { success: false, error: "No autorizado para imprimir rutinas." };
+    }
+
+    const usuario = await prisma.usuario.findFirst({
+      where: { id: usuarioId, deletedAt: null },
+      select: {
+        id: true,
+        nombre: true,
+        apellido: true,
+        dni: true,
+        birthDate: true,
+        role: true,
+        objetivos: true,
+        objetivoOtro: true,
+        sucursal: {
+          select: {
+            barrio: true,
+            urlInstagram: true,
+          },
+        },
+        plan: {
+          select: {
+            nombre: true,
+            diasPorSemana: true,
+          },
+        },
+        rutinasDias: {
+          where: { isActive: true },
+          orderBy: { diaNumero: "asc" },
+          include: {
+            rutina: {
+              include: {
+                ejercicios: {
+                  orderBy: { orden: "asc" },
+                  include: {
+                    ejercicio: {
+                      select: {
+                        id: true,
+                        nombre: true,
+                        grupoMuscular: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        ejerciciosPersonalizados: {
+          select: {
+            ejercicioId: true,
+            pesoActual: true,
+            series: true,
+            repeticiones: true,
+            notas: true,
+          },
+        },
+      },
+    });
+
+    if (!usuario) {
+      return { success: false, error: "Usuario no encontrado." };
+    }
+
+    // Validación RBAC coherente con el listado de usuarios
+    if (
+      sessionUser.role === Role.ENTRENADOR &&
+      (usuario.role === Role.ADMIN || usuario.role === Role.SUPERADMIN)
+    ) {
+      return { success: false, error: "No autorizado para acceder a este usuario." };
+    }
+    if (sessionUser.role === Role.ADMIN && usuario.role === Role.SUPERADMIN) {
+      return { success: false, error: "No autorizado para acceder a este usuario." };
+    }
+
+    const personalizadoMap = new Map(
+      usuario.ejerciciosPersonalizados.map((ep) => [ep.ejercicioId, ep])
+    );
+
+    const dias: RutinaImprimibleDia[] = usuario.rutinasDias
+      .filter((rd) => rd.rutina && !rd.rutina.deletedAt)
+      .map((rd) => ({
+        diaNumero: rd.diaNumero,
+        nombreDia: rd.nombreDia?.trim() || `Día ${rd.diaNumero}`,
+        rutinaNombre: rd.rutina.nombre,
+        ejercicios: rd.rutina.ejercicios.map((re) => {
+          const pers = personalizadoMap.get(re.ejercicioId);
+          const pesoPers = pers?.pesoActual ?? 0;
+          const pesoSug = re.pesoSugerido ?? 0;
+          const kilajeKg =
+            pesoPers > 0 ? pesoPers : pesoSug > 0 ? pesoSug : null;
+
+          return {
+            ejercicioId: re.ejercicioId,
+            nombre: re.ejercicio.nombre,
+            grupoMuscular: re.ejercicio.grupoMuscular,
+            grupoNumero: re.grupoNumero,
+            orden: re.orden,
+            series: pers?.series ?? re.series,
+            repeticiones: pers?.repeticiones?.trim() || re.repeticiones,
+            kilajeKg,
+            descansoSegundos: re.descansoSegundos,
+            notas: pers?.notas?.trim() || re.notas?.trim() || null,
+          };
+        }),
+      }));
+
+    const entrenadorNombre =
+      sessionUser.role === Role.ENTRENADOR
+        ? `${sessionUser.nombre} ${sessionUser.apellido}`.trim()
+        : "";
+
+    return {
+      success: true,
+      data: {
+        usuario: {
+          id: usuario.id,
+          nombre: usuario.nombre,
+          apellido: usuario.apellido,
+          dni: usuario.dni,
+          birthDate: usuario.birthDate
+            ? usuario.birthDate.toISOString().split("T")[0]
+            : null,
+          objetivos: usuario.objetivos,
+          objetivoOtro: usuario.objetivoOtro,
+        },
+        planNombre: usuario.plan?.nombre ?? null,
+        planDiasPorSemana: usuario.plan?.diasPorSemana ?? null,
+        entrenadorNombre,
+        instagramHandle: extractInstagramHandle(usuario.sucursal?.urlInstagram),
+        dias,
+      },
+    };
+  } catch (error) {
+    console.error("Error al obtener rutina para imprimir:", error);
+    return {
+      success: false,
+      error: "Ocurrió un error al preparar la rutina para imprimir.",
+    };
   }
 }
 

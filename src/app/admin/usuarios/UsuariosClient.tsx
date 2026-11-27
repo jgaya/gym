@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Pagination } from "@/components/ui/Pagination";
 import { UsuariosTable } from "./UsuariosTable";
 import { UsuarioFormModal } from "./UsuarioFormModal";
+import { ExportarUsuariosModal } from "./ExportarUsuariosModal";
 import {
   UsuarioItem,
   getUsuarios,
@@ -53,6 +54,16 @@ export function UsuariosClient({
   // Modal de Crear / Editar
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<UsuarioItem | null>(null);
+
+  // Modal de Exportación Excel
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+
+  const hasActiveFilters = Boolean(
+    debouncedSearch.trim() ||
+      roleFilter !== "ALL" ||
+      statusFilter !== "ALL" ||
+      sucursalFilter !== "ALL"
+  );
 
   // Debounce para la búsqueda (300ms)
   useEffect(() => {
@@ -157,23 +168,48 @@ export function UsuariosClient({
           </div>
         </div>
 
-        <Button
-          type="button"
-          variant="primary"
-          onClick={handleOpenCreate}
-          className="shrink-0"
-        >
-          <svg
-            className="h-4 w-4 mr-1.5"
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setIsExportModalOpen(true)}
+            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 text-sm font-semibold text-emerald-700 dark:text-emerald-400 transition-colors shadow-xs cursor-pointer"
+            title="Elegir campos y descargar listado de usuarios en Excel (.xlsx)"
           >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
-          </svg>
-          Nuevo Miembro
-        </Button>
+            <svg
+              className="h-4 w-4"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d="M12 10v6m0 0l-3-3m3 3l3-3M5 20h14a2 2 0 002-2V8.414a1 1 0 00-.293-.707l-4.414-4.414A1 1 0 0015.586 3H5a2 2 0 00-2 2v13a2 2 0 002 2z"
+              />
+            </svg>
+            Excel
+          </button>
+
+          <Button
+            type="button"
+            variant="primary"
+            onClick={handleOpenCreate}
+            className="shrink-0"
+          >
+            <svg
+              className="h-4 w-4 mr-1.5"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
+            </svg>
+            Nuevo Miembro
+          </Button>
+        </div>
       </div>
 
       {/* Tabla de Usuarios */}
@@ -203,6 +239,20 @@ export function UsuariosClient({
         isSuperAdmin={isSuperAdmin}
         isEntrenador={isEntrenador}
         onSuccess={fetchData}
+      />
+
+      {/* Modal de Exportación Excel */}
+      <ExportarUsuariosModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        isEntrenador={isEntrenador}
+        activeFilters={{
+          search: debouncedSearch,
+          role: roleFilter,
+          status: statusFilter,
+          sucursalId: sucursalFilter,
+        }}
+        hasActiveFilters={hasActiveFilters}
       />
     </div>
   );
